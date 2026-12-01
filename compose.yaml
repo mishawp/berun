@@ -4,16 +4,29 @@ services:
     environment:
       POSTGRES_DB: berun
       POSTGRES_PASSWORD: ${BERUN_POSTGRES_PASSWORD:-berun-local-postgres}
-      BERUN_DB_PASSWORD: ${BERUN_DB_PASSWORD:-berun-local-app}
     volumes:
       - postgres_data:/var/lib/postgresql
-      - ./docker/postgres/init.sh:/docker-entrypoint-initdb.d/10-berun.sh:ro
+      - postgres_socket:/var/run/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d berun"]
       interval: 3s
       timeout: 3s
       retries: 20
     restart: unless-stopped
+
+  db-setup:
+    image: postgres:18-alpine
+    user: postgres
+    network_mode: none
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      BERUN_DB_PASSWORD: ${BERUN_DB_PASSWORD:-berun-local-app}
+    volumes:
+      - postgres_socket:/var/run/postgresql:ro
+      - ./docker/postgres/init.sql:/setup.sql:ro
+    command: ["psql", "-X", "-v", "ON_ERROR_STOP=1", "-1", "-U", "postgres", "-d", "berun", "-f", "/setup.sql"]
 
   backend:
     build: ./backend
@@ -25,8 +38,8 @@ services:
       BERUN_DEMO: ${BERUN_DEMO:-1}
       BERUN_SECURE_COOKIE: ${BERUN_SECURE_COOKIE:-0}
     depends_on:
-      db:
-        condition: service_healthy
+      db-setup:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=2)"]
       interval: 5s
@@ -36,6 +49,8 @@ services:
 
   frontend:
     build: ./frontend
+    volumes:
+      - ./frontend/nginx.conf:/etc/nginx/conf.d/default.conf:ro
     ports:
       - "${BERUN_BIND:-127.0.0.1}:${BERUN_PORT:-8000}:8080"
     depends_on:
@@ -50,3 +65,4 @@ services:
 
 volumes:
   postgres_data:
+  postgres_socket:
